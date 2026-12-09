@@ -1,0 +1,25 @@
+# Obrazy ISO i dyski wirtualne
+*.iso
+*.img
+*.qcow2
+*.raw
+*.fd
+
+# Wagi modeli LLM
+*.gguf
+*.safetensors
+*.bin
+hf-cache/
+Modele_AI/
+
+# Kopie zapasowe i logi diagnostyczne
+*.bak
+*.bak-*
+*.log
+raport_vfio_*.txt
+
+# Pliki systemowe / edytorów
+.DS_Store
+*~
+.vscode/
+.idea/
