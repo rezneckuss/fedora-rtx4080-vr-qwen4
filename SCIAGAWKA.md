@@ -74,3 +74,30 @@ win11-vr stop        # Wysyła bezpieczny sygnał zamknięcia do Windowsa (po za
   ```
 - **Aktualizacja silnika `llama.cpp` do nowszego wydania w przyszłości:**
   Uruchom ponownie `./scripts/03_instaluj_qwen4.sh` i zatwierdź wyłącznie **Etap 2** (wagi w `~/Modele_AI/hf-cache` zostaną nietknięte!).
+
+---
+
+## 6. Po zmianach innych agentów / problemy z USB
+
+```bash
+# 1) Tylko odczyt: diff hook/CLI, XML, lsusb -t, evdev i logi
+sudo ./scripts/04_diagnostyka_usb_win11.sh
+
+# 2) Podgląd naprawy bez zapisu (VM musi być wyłączona)
+sudo ./scripts/05_naprawa_usb_win11.sh --dry-run
+
+# 3) Naprawa XML z kopią zapasową; po potwierdzeniu wpisz NAPRAW
+sudo ./scripts/05_naprawa_usb_win11.sh --apply
+
+# Opcjonalnie: również przywróć cały hook i CLI z referencji
+sudo ./scripts/05_naprawa_usb_win11.sh --apply --restore-tools
+```
+
+Skopiuj `scripts/06_windows_usb_diagnostyka_naprawa.ps1` do Windows 11 w VM (np. `C:\Temp`) i uruchom jako Administrator diagnostykę USB:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\06_windows_usb_diagnostyka_naprawa.ps1
+```
+
+Pad Xbox nie może być statyczny w POST/UEFI — po starcie Windows użyj `win11-vr pad`.
+Jeśli hub/port jest fizycznie uszkodzony, potrzebna jest wymiana/połączenie sprzętowe, nie kolejna zmiana XML.

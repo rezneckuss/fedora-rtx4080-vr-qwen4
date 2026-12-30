@@ -14,6 +14,7 @@ Kompletny, przetestowany w boju zestaw skryptów i dokumentacji do przekształce
 4. [Konfiguracja wewnątrz Windows 11 pod VR i Quest 3](#4-konfiguracja-wewnątrz-windows-11-pod-vr-i-quest-3)
 5. [Lokalny Qwen4-35B-A3B + OpenCode](#5-lokalny-qwen4-35b-a3b--opencode)
 6. [Rozwiązane pułapki techniczne (Fedora 45 / Kernel 7.3 / GCC 16 / OVMF)](#6-rozwiązane-pułapki-techniczne-fedora-45--kernel-73--gcc-16--ovmf)
+7. [Diagnostyka i naprawa po zmianach innych agentów](#7-diagnostyka-i-naprawa-po-zmianach-innych-agentów)
 
 ---
 
@@ -44,7 +45,11 @@ Zestaw referencyjny, pod który dostrojono skrypty:
 └── scripts/
     ├── 01_sprawdz_vfio.sh           # Bezpieczny audyt sprzętu, grup IOMMU, dysków i mostka sieciowego (read-only)
     ├── 02_instaluj_win11_vr.sh      # 7-etapowy instalator KVM/VFIO, mostka br0, Looking Glass B7 i maszyny win11-vr
-    └── 03_instaluj_qwen4.sh         # 5-etapowy instalator llama.cpp (CUDA SM89), Qwen4-35B-A3B i integracji z OpenCode
+    ├── 03_instaluj_qwen4.sh         # 5-etapowy instalator llama.cpp (CUDA SM89), Qwen4-35B-A3B i integracji z OpenCode
+    ├── 04_diagnostyka_usb_win11.sh  # Raport USB/evdev/libvirt + diff względem działającego instalatora (read-only)
+    ├── 05_naprawa_usb_win11.sh      # Dry-run i naprawa XML z kopią zapasową; opcjonalnie hook/CLI
+    ├── 06_windows_usb_diagnostyka_naprawa.ps1 # Diagnostyka USB w gościu Windows i ostrożny restart kontrolerów
+    └── win11_vr_reference.py        # Bezpieczne wyciąganie referencyjnych plików z instalatora (bez jego uruchamiania)
 ```
 
 ---
@@ -148,3 +153,59 @@ Dokumentacja realnych problemów napotkanych na Fedorze 45 i sposobów, w jakie 
 | Spam w `dmesg` co 0.3 s o bindowaniu `nvidia` podczas pracy VM | Monitor Systemowy KDE odpytuje `/dev/nvidiactl`, wymuszając auto-ładowanie modułu `nvidia`. | Tymczasowa blokada `/run/modprobe.d/win11-vr-block-nvidia.conf` na czas działania VM, usuwana przy zamknięciu. |
 | Kompilacja CUDA `nvcc` odrzuca GCC 16 na Fedorze 45 | `host_config.h` i frontend `cudafe++` w CUDA 12.8/13.x nie obsługują jeszcze składni nagłówków GCC 16. | Kompilacja `llama.cpp` w wieloetapowym kontenerze Podmana (`gcc-14` + `nvcc 12.8`) z uruchomieniem przez bezstratny mostek CDI. |
 | `CUDA error: out of memory` przy 2. zapytaniu Qwen4 | Przy `N_CPU_MOE=23` zostawało tylko 560 MiB wolnego VRAM — za mało dla dynamicznej puli `ggml_cuda_pool_vmm` przy generowaniu tytułu czatu. | Ustawienie **`N_CPU_MOE=25`** (zostawia ~1.5 GiB bezpiecznego bufora roboczego CUDA przy zachowaniu ~60 tok/s i okna 128k). |
+
+---
+
+## 7. Diagnostyka i naprawa po zmianach innych agentów
+
+Najpierw wykonaj raport **na Fedorze**. Nie zgaduje on przyczyny i niczego nie zmienia:
+
+```bash
+chmod +x scripts/*.sh
+sudo ./scripts/04_diagnostyka_usb_win11.sh
+```
+
+Raport trafia do nowego katalogu `/tmp/win11-vr-diag.*`. Zawiera m.in.:
+
+- pełny diff `/etc/libvirt/hooks/qemu` i `/usr/local/bin/win11-vr` względem plików wyciągniętych z działającego `02_instaluj_win11_vr.sh`;
+- XML nieaktywny i aktywny VM, kontroler `qemu-xhci`, statyczny pad Xbox, `evdev`, GPU i HugePages;
+- `lsusb -t` z hubami, portami i prędkościami oraz urządzenia w `/sys/bus/usb/devices`;
+- istniejące/nieistniejące `/dev/input/by-id`, reguły udev/modprobe/sysctl i istotne logi.
+
+Następnie obejrzyj plan naprawy bez zapisu:
+
+```bash
+sudo ./scripts/05_naprawa_usb_win11.sh --dry-run
+```
+
+Jeśli diff jest zgodny z oczekiwaniami, zastosuj naprawę XML:
+
+```bash
+sudo ./scripts/05_naprawa_usb_win11.sh --apply
+```
+
+Jeżeli raport wykazał również zmiany w hooku lub CLI, możesz przywrócić oba pliki z referencji (wcześniej obejrzyj ich diff):
+
+```bash
+sudo ./scripts/05_naprawa_usb_win11.sh --apply --restore-tools
+```
+
+`--restore-tools` nadpisuje cały hook i CLI, dlatego jest osobną, potwierdzaną opcją. Naprawa XML celowo nie przepisuje dysków, sieci, CPU ani pamięci; inne różnice z raportu wymagają osobnej analizy. Przed każdym `--apply` tworzona jest kopia w `/var/backups/win11-vr-naprawa.*`. Maszyna `win11-vr` **musi być wyłączona**; skrypt nie używa `virsh destroy`, nie restartuje Fedory ani libvirta.
+
+Po starcie Windowsa pad Xbox podpinaj wyłącznie na żywo:
+
+```bash
+win11-vr pad
+```
+
+### Windows w VM
+
+Skopiuj `scripts/06_windows_usb_diagnostyka_naprawa.ps1` do Windows 11 w VM (np. do `C:\Temp`), a potem uruchom diagnostykę **w Windows 11**, nie na Fedorze:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\06_windows_usb_diagnostyka_naprawa.ps1
+```
+
+Jeśli trzeba zrestartować tylko kontrolery z błędem, uruchom PowerShell jako Administrator i dodaj `-Apply`. `-RestartAll` jest osobną, ostrożną opcją, ponieważ może na chwilę odłączyć klawiaturę i mysz w VM. Skrypt nie usuwa sterowników ani nie czyści rejestru.
+
+**Ważne:** jeżeli `lsusb -t` lub logi pokazują fizyczne rozłączenia, `speed=0`, znikający hub albo błędy zasilania, problem może być sprzętowy. Wtedy pomóż inny port, sprawdzony hub z zasilaniem lub wymiana huba/kabla; sama naprawa konfiguracji tego nie naprawi.

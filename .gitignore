@@ -19,6 +19,8 @@ Modele_AI/
 raport_vfio_*.txt
 
 # Pliki systemowe / edytorów
+__pycache__/
+*.pyc
 .DS_Store
 *~
 .vscode/
