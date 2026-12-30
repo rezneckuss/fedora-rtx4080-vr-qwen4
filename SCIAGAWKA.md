@@ -62,11 +62,33 @@ win11-vr stop        # Wysyła bezpieczny sygnał zamknięcia do Windowsa (po za
 
 ## 5. Komendy ratunkowe (gdyby coś kiedyś utknęło)
 
+- **Audyt „co się zmieniło / co jest nie tak" (tylko odczyt, nic nie psuje):**
+  ```bash
+  sudo ./scripts/04_diagnostyka.sh
+  ```
+  Werdykt `OK / UWAGA / BŁĄD` dla jądra, IOMMU, RTX 4080 (ReBAR!), XML maszyny, hooka, dysków,
+  mostka `br0`, **USB (huby, błędy, zmienione porty)**, Looking Glass i pakietów.
+  Raport: `~/win11-vr-diagnostyka-ostatnia.txt`. Sekcja 12 pokazuje **różnice** względem wzorca.
+- **Zapisanie działającego stanu jako wzorca (zrób raz, gdy wszystko gra):**
+  ```bash
+  sudo ./scripts/04_diagnostyka.sh --zapisz
+  ```
+- **Naprawa po aktualizacjach / po pracy innych narzędzi (z kopią zapasową):**
+  ```bash
+  sudo ./scripts/05_napraw.sh --dry-run     # najpierw zobacz PLAN
+  sudo ./scripts/05_napraw.sh               # potem wykonaj (pyta o zgodę)
+  sudo ./scripts/05_napraw.sh --usb         # dodatkowo: wyłącz autosuspend USB (pada/gogle „giną”)
+  sudo ./scripts/05_napraw.sh --reset-usb   # dodatkowo: reset kontrolerów xHCI (2 s bez klawiatury)
+  ```
+  Przywraca hook `/etc/libvirt/hooks/qemu`, komendę `win11-vr`, pliki `modprobe.d`/udev/tmpfiles/SELinux,
+  KWIN na iGPU, `client.ini` Looking Glass, mostek `br0` oraz XML maszyny (adres PCI karty, `rom bar`,
+  `maxphysaddr`, MMIO 64 GB, evdev, dyski). Kopia: `/var/backups/win11-vr-naprawa-<data>/`.
 - **Wymuszone wyłączenie zawieszonego Windowsa i natychmiastowy zwrot RTX 4080 + 64 GB RAM do Fedory:**
   ```bash
   sudo virsh destroy win11-vr
   sudo win11-vr napraw-gpu
   ```
+  *(lub całość jednym strzałem: `sudo ./scripts/05_napraw.sh`)*
 - **Gdy po aktualizacji sterowników NVIDII w Fedorze Podman zgłosi błąd biblioteki CDI:**
   ```bash
   sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
