@@ -14,6 +14,7 @@ Kompletny, przetestowany w boju zestaw skryptów i dokumentacji do przekształce
 4. [Konfiguracja wewnątrz Windows 11 pod VR i Quest 3](#4-konfiguracja-wewnątrz-windows-11-pod-vr-i-quest-3)
 5. [Lokalny Qwen4-35B-A3B + OpenCode](#5-lokalny-qwen4-35b-a3b--opencode)
 6. [Rozwiązane pułapki techniczne (Fedora 45 / Kernel 7.3 / GCC 16 / OVMF)](#6-rozwiązane-pułapki-techniczne-fedora-45--kernel-73--gcc-16--ovmf)
+7. [Gdy coś przestanie działać — audyt i naprawa](#7-gdy-coś-przestanie-działać-po-aktualizacjach-lub-pracy-innych-narzędzi)
 
 ---
 
@@ -44,7 +45,9 @@ Zestaw referencyjny, pod który dostrojono skrypty:
 └── scripts/
     ├── 01_sprawdz_vfio.sh           # Bezpieczny audyt sprzętu, grup IOMMU, dysków i mostka sieciowego (read-only)
     ├── 02_instaluj_win11_vr.sh      # 7-etapowy instalator KVM/VFIO, mostka br0, Looking Glass B7 i maszyny win11-vr
-    └── 03_instaluj_qwen4.sh         # 5-etapowy instalator llama.cpp (CUDA SM89), Qwen4-35B-A3B i integracji z OpenCode
+    ├── 03_instaluj_qwen4.sh         # 5-etapowy instalator llama.cpp (CUDA SM89), Qwen4-35B-A3B i integracji z OpenCode
+    ├── 04_diagnostyka.sh            # AUDYT (tylko odczyt): co się zmieniło i co jest nie tak + wzorzec/diff stanu
+    └── 05_napraw.sh                 # NAPRAWA po zmianach innych narzędzi (z kopią zapasową, idempotentna)
 ```
 
 ---
@@ -148,3 +151,74 @@ Dokumentacja realnych problemów napotkanych na Fedorze 45 i sposobów, w jakie 
 | Spam w `dmesg` co 0.3 s o bindowaniu `nvidia` podczas pracy VM | Monitor Systemowy KDE odpytuje `/dev/nvidiactl`, wymuszając auto-ładowanie modułu `nvidia`. | Tymczasowa blokada `/run/modprobe.d/win11-vr-block-nvidia.conf` na czas działania VM, usuwana przy zamknięciu. |
 | Kompilacja CUDA `nvcc` odrzuca GCC 16 na Fedorze 45 | `host_config.h` i frontend `cudafe++` w CUDA 12.8/13.x nie obsługują jeszcze składni nagłówków GCC 16. | Kompilacja `llama.cpp` w wieloetapowym kontenerze Podmana (`gcc-14` + `nvcc 12.8`) z uruchomieniem przez bezstratny mostek CDI. |
 | `CUDA error: out of memory` przy 2. zapytaniu Qwen4 | Przy `N_CPU_MOE=23` zostawało tylko 560 MiB wolnego VRAM — za mało dla dynamicznej puli `ggml_cuda_pool_vmm` przy generowaniu tytułu czatu. | Ustawienie **`N_CPU_MOE=25`** (zostawia ~1.5 GiB bezpiecznego bufora roboczego CUDA przy zachowaniu ~60 tok/s i okna 128k). |
+
+---
+
+## 7. Gdy coś przestanie działać po aktualizacjach lub pracy innych narzędzi
+
+Wystarczą dwie komendy — najpierw **audyt**, potem **naprawa**. Oba narzędzia nie wymagają
+znajomości systemu: wypisują po polsku, co jest zepsute, dlaczego i czym to naprawić.
+
+### Krok 1: Audyt — „co się zmieniło i co jest nie tak?" (tylko odczyt)
+
+```bash
+sudo ./scripts/04_diagnostyka.sh              # pełny audyt + porównanie z zapisanym wzorcem
+sudo ./scripts/04_diagnostyka.sh --zapisz     # zapisz OBECNY (działający) stan jako wzorzec
+```
+
+Co sprawdza (kilkadziesiąt kontroli, każda z werdyktem `OK / UWAGA / BŁĄD` i podpowiedzią naprawy):
+
+| Obszar | Przykładowe wykrywane problemy |
+|---|---|
+| Jądro / IOMMU / KVM | zgubione `intel_iommu=on iommu=pt`, brak grup IOMMU, brak `/dev/kvm`, nowe jądro bez modułu `nvidia` (akmod się nie zbudował) |
+| RTX 4080 | karta uwięziona na `vfio-pci` po crashu VM, brak sterownika `nvidia`, **Resizable BAR wyłączone** (typowa przyczyna zwiech Windows), błąd `nvidia-smi`, Xid = usterka sprzętowa |
+| Definicja VM (XML) | zmieniony adres PCI karty, brak `<rom bar='off'/>`, brak `maxphysaddr limit=39`, brak okna MMIO 64 GB, **evdev wskazujący nieistniejącą klawiaturę/mysz** (VM nie wystartuje), nieistniejące ISO, zły mostek, brak TPM |
+| Hook libvirt | brak/niepoprawna składnia/nieaktualne mechanizmy + **diff względem wzorca z repozytorium** (`scripts/02_instaluj_win11_vr.sh`) |
+| Dyski | C: zamontowane w Fedorze, wyciek HugePages po crashu, pozostały `/dev/mapper/win11_p5_disk`, błędy nośnika NVMe (SMART) |
+| Sieć | brak mostka `br0`, brak portu w mostku, włączone STP, zamknięty `kdeconnect` |
+| **USB** | **HUB-y w torze, błędy `-71/-110` i `over-current` w dmesg (uszkodzony hub/kabel/port)**, zmienione porty klawiatury/myszy, autosuspend, pad Xbox |
+| Looking Glass | zły właściciel/ACL/kontekst SELinux `/dev/shm/looking-glass`, brak `F12` w `client.ini` |
+| Co się zmieniło | `rpm --last`, historia DNF, daty i `sha256` plików konfiguracyjnych, **diff względem zapisanego wzorca** |
+
+Raport trafia na ekran **i** do pliku `~/win11-vr-diagnostyka-<data>.txt`
+(skrót: `~/win11-vr-diagnostyka-ostatnia.txt`).
+
+### Krok 2: Naprawa — przywrócenie znanego, działającego stanu
+
+```bash
+sudo ./scripts/05_napraw.sh --dry-run     # PLAN: pokaż co zostałoby zmienione (nic nie rusza)
+sudo ./scripts/05_napraw.sh               # wykonaj naprawę (pyta o zgodę przed każdym krokiem)
+sudo ./scripts/05_napraw.sh --tak         # wykonaj bez pytań
+sudo ./scripts/05_napraw.sh --usb         # + wyłącz autosuspend USB (gdy pada/gogle „giną”)
+sudo ./scripts/05_napraw.sh --reset-usb   # + reset kontrolerów xHCI (klawiatura zniknie na ~2 s)
+sudo ./scripts/05_napraw.sh --jadro       # + dopisz intel_iommu=on iommu=pt (wymaga restartu)
+```
+
+Co robi:
+
+1. **Sprząta pozostałości po niedomkniętej VM** — zwalnia 40 GB HugePages, odbija `vfio-pci` → `nvidia`,
+   usuwa `/dev/mapper/win11_p5_disk`, urządzenia `loop` i blokadę modułu `nvidia`
+   (dzięki temu RTX 4080 i 64 GB RAM wracają do Fedory, a Qwen4 znów działa).
+2. **Odtwarza hook `/etc/libvirt/hooks/qemu` i `/usr/local/bin/win11-vr` bezpośrednio z repozytorium**
+   (skrypt 02 jest jedynym źródłem prawdy — jeśli ktoś je nadpisał, wracają w wersji oryginalnej).
+3. **Odtwarza pliki hosta**: `modprobe.d` (nouveau/modeset/ignore_msrs), regułę udev dysków, `tmpfiles`,
+   uprawnienia i kontekst SELinux `/dev/shm/looking-glass`, `sysctl` mostka, `KWIN_DRM_DEVICES` na Intel iGPU,
+   `client.ini` Looking Glass (klawisz `F12`), usługę `kdeconnect` w firewalld.
+   Dodatkowo **komentuje obce wpisy `blacklist nvidia`**, które blokują CUDA.
+4. **Naprawia XML maszyny**: adresy PCI karty (gdy karta zmieniła slot), `<rom bar='off'/>`,
+   `maxphysaddr=39`, okno MMIO 64 GB pod ReBAR, **evdev z aktualnie podłączonej klawiatury/myszy**,
+   dyski (C:, D:, odpięcie nieistniejących ISO), mostek, HugePages, przypięcie vCPU do rdzeni.
+   Przed zapisem robi `virsh define --validate` i kopię poprzedniego XML.
+5. **Odtwarza mostek `br0`** (z automatycznym rollbackiem, jeśli po zmianie nie ma internetu).
+6. Opcjonalnie **stabilizuje USB** (`--usb`, `--reset-usb`).
+
+Każda zmiana jest kopiowana do `/var/backups/win11-vr-naprawa-<data>/`, a cały przebieg logowany do
+`/var/log/win11-vr/naprawa-<data>.log`. Skrypt jest **idempotentny** — można go uruchamiać wielokrotnie,
+a gdy VM działa, automatycznie pomija kroki, które wymagają wyłączonego Windowsa.
+
+### Krok 3: Potwierdzenie
+
+```bash
+sudo ./scripts/04_diagnostyka.sh     # sekcja 12 pokaże, co jeszcze różni się od wzorca
+win11-vr start
+```
